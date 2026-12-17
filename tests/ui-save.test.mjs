@@ -24,10 +24,12 @@ const PEER = 'lijiancheng1992';      // 会话 ID（username）
 const ALIAS = 'freakojc';            // 对方对外可见的微信号
 const GROUP = '246386250@chatroom';
 
-function fakeReq({ method = 'POST', body, remoteAddress = '127.0.0.1', host = '127.0.0.1:56744' }) {
+function fakeReq({ method = 'POST', body, remoteAddress = '127.0.0.1', host = '127.0.0.1:56744', url }) {
   const chunks = body === undefined ? [] : [Buffer.from(JSON.stringify(body), 'utf8')];
   return {
     method,
+    // 真实 IncomingMessage 一定带 url（含查询串），/contacts 靠它读 ?q=
+    url: url ?? '/',
     socket: { remoteAddress },
     headers: { host, origin: `http://${host}` },
     async *[Symbol.asyncIterator]() { for (const chunk of chunks) yield chunk; },
@@ -48,7 +50,7 @@ async function openRoutes({ configPath, runtime, uiModule = '../lib/ui.mjs' }) {
     let status = 0;
     let text = '';
     await routes.get(path)(
-      fakeReq({ path, ...options }),
+      fakeReq({ url: path, ...options }),
       { writeHead: (code) => { status = code; }, end: (payload) => { text = String(payload ?? ''); } },
     );
     return { status, json: JSON.parse(text || '{}') };
@@ -79,6 +81,13 @@ function fakeRuntime(configPath) {
       accountId: 'account-4014765271748830014',
       async threads() { return { items: [{ id: PEER, kind: 'direct', displayName: '大表哥' }] }; },
       async groups() { return { items: [{ id: GROUP, displayName: '家人群' }] }; },
+      async contacts({ search }) {
+        return { items: [
+          { username: PEER, alias: ALIAS, nickname: '大表哥', remark: '' },
+          { username: 'wxid_self', alias: 'agentbot', nickname: 'agentbot', remark: '' },
+          { username: GROUP, nickname: '家人群', alias: '', remark: '' },
+        ].filter((c) => !search || c.username.includes(search) || String(c.alias).includes(search) || String(c.nickname).includes(search)) };
+      },
     },
     applyHotConfig: async () => { state.hotConfigCalls += 1; },
     armPollTimer: () => { state.armPollTimerCalls += 1; },
@@ -87,6 +96,7 @@ function fakeRuntime(configPath) {
   // config 用真实 normalizeConfig 产出，形状和线上一致。
   return import('../lib/config.mjs').then(({ loadConfig }) => loadConfig(configPath)).then((config) => {
     runtime.config = config;
+    runtime.identity = { ownUsername: 'wxid_self', nickname: 'agentbot' };
     return { runtime, state };
   });
 }
@@ -169,6 +179,49 @@ test('/threads 在没连上守护进程时给出提示而不是空列表', async
     assert.equal(res.status, 200);
     assert.equal(res.json.ok, false);
     assert.match(res.json.error, /还没连上/);
+  } finally {
+    try { await dispose?.(); } catch { /* ok */ }
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('/contacts 搜通讯录：昵称或微信号都能命中，且排除自己', async () => {
+  const { dir, configPath } = await tempConfig({ withFile: true });
+  const { runtime } = await fakeRuntime(configPath);
+  const { call, dispose } = await openRoutes({ configPath, runtime });
+  try {
+    const byNick = await call('/dsh-wechat/api/contacts', { method: 'GET', body: undefined, url: '/dsh-wechat/api/contacts?q=' + encodeURIComponent('大表哥') });
+    assert.equal(byNick.status, 200);
+    assert.equal(byNick.json.ok, true);
+    assert.deepEqual(byNick.json.items.map((c) => c.id), [PEER], '中文昵称要能搜到，返回的是会话 ID');
+    assert.equal(byNick.json.items[0].kind, 'private');
+
+    const byAlias = await call('/dsh-wechat/api/contacts', { method: 'GET', body: undefined, url: '/dsh-wechat/api/contacts?q=' + ALIAS });
+    assert.deepEqual(byAlias.json.items.map((c) => c.id), [PEER], '按现在的微信号也能搜到');
+
+    const broad = await call('/dsh-wechat/api/contacts', { method: 'GET', body: undefined, url: '/dsh-wechat/api/contacts' });
+    assert.deepEqual(broad.json.items.map((c) => c.id).filter((id) => id === 'wxid_self'), [],
+      '没有搜索词时返回空，也不要把自己列进白名单候选');
+  } finally {
+    try { await dispose?.(); } catch { /* ok */ }
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('/contacts 没有搜索词返回空，非法来源拒绝', async () => {
+  const { dir, configPath } = await tempConfig({ withFile: true });
+  const { runtime } = await fakeRuntime(configPath);
+  const { call, dispose } = await openRoutes({ configPath, runtime });
+  try {
+    const empty = await call('/dsh-wechat/api/contacts', { method: 'GET', body: undefined, url: '/dsh-wechat/api/contacts?q=' });
+    assert.equal(empty.json.ok, true);
+    assert.deepEqual(empty.json.items, []);
+
+    const outsider = await call('/dsh-wechat/api/contacts', {
+      method: 'GET', body: undefined, url: '/dsh-wechat/api/contacts?q=x',
+      remoteAddress: '10.1.2.3', host: '10.1.2.3:56753',
+    });
+    assert.equal(outsider.status, 403);
   } finally {
     try { await dispose?.(); } catch { /* ok */ }
     await rm(dir, { recursive: true, force: true });
