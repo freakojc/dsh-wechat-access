@@ -2,6 +2,25 @@
 
 ### 修复
 
+- **消息归档了、也排队了，但 reply() 里被静默跳过（`skippedReplies: 1`）**：
+  别名解析只接进了 `accept()`，而 `reply()` 在回话前又用**不带别名**的方式复查
+  一次权限（`allowConversation(kind, peerId, senderId)`）。白名单填微信号时
+  这里必然 false —— 于是「消息进得来、队列里有、永远不回」。
+  `restorePending()` 同样漏了，所以重启后也不会补回。
+  现在三处统一走 `admittedFor()`；并把跳过原因记到 `lastReplySkip`，
+  通过 `wx_status` / 面板直接可见（access 拦下 / 队列满 / 每种原因一个码）。
+- **排障时所有错误都被吞掉**：`noteLog` / `safeLog` 是从 QQ 版抄的，诊断写进
+  `~/.dsh-qq-access/debug.log` —— 微信用户没有那个目录，`appendFileSync` 抛
+  ENOENT 又被 catch 吞掉，等于一条日志都没有。现在写到
+  `~/.dsh-wechat-access/debug.log`（`DSH_WECHAT_CONFIG` 所在目录），并主动建目录。
+- **按文档核对的接口路径**（用 `reference/http/*` 与活的守护进程逐条探测）：
+  全部 GET 均可用；两处 POST 路径错误已修：
+  - 标已读 `POST /threads/{t}/read` → **`POST /threads/{t}/read-state`**，
+    `expectedVersion` 按文档必填（始终携带该字段）；
+  - 改群名片 `POST /accounts/{a}/group-mutations` → **`POST /groups/{g}/my-name`**。
+  另按文档补上事件游标过期的处理：`410 event_cursor_expired` 时改用
+  `newest=true` 重新定位，不再拿废游标无限重连（事件统计新增 `cursorExpired`）。
+
 - **入站消息一条也收不到（`dispatched: 0`、归档目录为空）**：事件流只给
   `messageId`，正文必须回查；而 `WechatClient.message()` 用的是
   `/accounts/{a}/threads/{t}/messages/{id}` —— 这个路径对每条消息都返回 404。

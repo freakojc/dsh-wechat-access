@@ -7,7 +7,7 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -140,6 +140,44 @@ test('runtime 准入：白名单填微信号时，带旧 username 的消息被�
     const group = await runtime.admitFor({ kind: 'group', peerId: '246386250@chatroom', senderId: CONTACT.username });
     assert.equal(group.admitted, false, '群没进白名单就不收');
   } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('admittedFor 是 accept / reply / restore 共用的判定（白名单填微信号要放行）', async () => {
+  const { WechatRuntime } = await import(LIB + 'runtime.mjs');
+  const { normalizeConfig, bootstrapConfig } = await import(LIB + 'config.mjs');
+  const dir = await mkdtemp(join(tmpdir(), 'wxa-admit2-'));
+  try {
+    const cfg = normalizeConfig(bootstrapConfig({ token: 'a'.repeat(64) }), join(dir, 'config.json'));
+    cfg.access.privateMode = 'allowlist';
+    cfg.access.privateIds = ['freakojc'];
+    const runtime = new WechatRuntime(cfg, {
+      ctx: {}, createUserMessage: () => ({}), client: fakeClient(), logger: { warn() {}, info() {} },
+    });
+    const mine = await runtime.admittedFor('private', CONTACT.username, CONTACT.username);
+    assert.equal(mine.admitted, true, 'reply() 与 restorePending() 都调这个方法，必须认微信号');
+    const stranger = await runtime.admittedFor('private', 'wxid_x', 'wxid_x');
+    assert.equal(stranger.admitted, false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('诊断日志落在微信自己的目录，而不是 QQ 版残留路径', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'wxa-log-'));
+  const previous = process.env.DSH_WECHAT_CONFIG;
+  process.env.DSH_WECHAT_CONFIG = join(dir, 'config.json');
+  try {
+    const { noteLog, safeLog } = await import(LIB + 'util.mjs');
+    noteLog('probe-marker');
+    safeLog({ warn() {} }, 'reply failed', new Error('boom'));
+    const text = await readFile(join(dir, 'debug.log'), 'utf8');
+    assert.match(text, /probe-marker/);
+    assert.match(text, /reply failed \(Error\).*boom/s);
+  } finally {
+    if (previous === undefined) delete process.env.DSH_WECHAT_CONFIG;
+    else process.env.DSH_WECHAT_CONFIG = previous;
     await rm(dir, { recursive: true, force: true });
   }
 });

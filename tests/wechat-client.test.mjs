@@ -70,3 +70,29 @@ test('两次都失败时抛出原始 404，而不是静默返回空', async () =
     return true;
   });
 });
+
+test('标为已读走 /threads/{t}/read-state，并带 expectedVersion', async () => {
+  const calls = [];
+  const client = await makeClient(async (url, init) => {
+    calls.push({ url: String(url), method: init?.method, body: init?.body });
+    return json(200, { ok: true });
+  });
+  await client.markRead('t1', 'v-42');
+  assert.equal(calls[0].url, `${BASE}/accounts/${ACCOUNT}/threads/t1/read-state`);
+  assert.equal(calls[0].method, 'POST');
+  assert.deepEqual(JSON.parse(calls[0].body), { expectedVersion: 'v-42' });
+  // 文档把 expectedVersion 定为必填：没有版本号也要带字段，不能发空 body。
+  await client.markRead('t1', undefined);
+  assert.deepEqual(JSON.parse(calls[1].body), { expectedVersion: '' });
+});
+
+test('改群名片走 /groups/{g}/my-name', async () => {
+  const calls = [];
+  const client = await makeClient(async (url, init) => {
+    calls.push({ url: String(url), body: init?.body });
+    return json(200, { ok: true });
+  });
+  await client.setMyGroupName('246386250@chatroom', '小助手');
+  assert.equal(calls[0].url, `${BASE}/accounts/${ACCOUNT}/groups/246386250%40chatroom/my-name`);
+  assert.deepEqual(JSON.parse(calls[0].body), { name: '小助手' });
+});
