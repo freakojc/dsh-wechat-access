@@ -79,14 +79,15 @@ function fakeRuntime(configPath) {
     store: null,
     client: {
       accountId: 'account-4014765271748830014',
-      async threads() { return { items: [{ id: PEER, kind: 'direct', displayName: '大表哥' }] }; },
-      async groups() { return { items: [{ id: GROUP, displayName: '家人群' }] }; },
-      async contacts({ search }) {
+      async groups() {
         return { items: [
-          { username: PEER, alias: ALIAS, nickname: '大表哥', remark: '' },
-          { username: 'wxid_self', alias: 'agentbot', nickname: 'agentbot', remark: '' },
-          { username: GROUP, nickname: '家人群', alias: '', remark: '' },
-        ].filter((c) => !search || c.username.includes(search) || String(c.alias).includes(search) || String(c.nickname).includes(search)) };
+          { id: GROUP, displayName: '家人群' },
+          { id: '99887766@chatroom', displayName: '项目组' },
+        ] };
+      },
+      async threads() {
+        // 只有私聊会话；群名应从 groups() 来，threads 只用来补名字
+        return { items: [{ id: PEER, kind: 'direct', displayName: '大表哥' }] };
       },
     },
     applyHotConfig: async () => { state.hotConfigCalls += 1; },
@@ -96,7 +97,6 @@ function fakeRuntime(configPath) {
   // config 用真实 normalizeConfig 产出，形状和线上一致。
   return import('../lib/config.mjs').then(({ loadConfig }) => loadConfig(configPath)).then((config) => {
     runtime.config = config;
-    runtime.identity = { ownUsername: 'wxid_self', nickname: 'agentbot' };
     return { runtime, state };
   });
 }
@@ -149,85 +149,6 @@ test('poll 间隔越界直接拒绝，不会把定时器设成 1ms', async () =>
     '配置校验宁可拒绝也不静默夹紧：错误的值应当 400 报出来，而不是悄悄变成 15 秒');
 });
 
-test('/threads 把私聊会话和群一起给面板点选', async () => {
-  const { dir, configPath } = await tempConfig({ withFile: true });
-  const { runtime } = await fakeRuntime(configPath);
-  const { call, dispose } = await openRoutes({ configPath, runtime });
-  try {
-    const res = await call('/dsh-wechat/api/threads', { method: 'GET', body: undefined });
-    assert.equal(res.status, 200);
-    assert.equal(res.json.ok, true);
-    const ids = res.json.items.map((t) => t.id);
-    assert.ok(ids.includes(PEER), '私聊会话 ID 必须在列表里');
-    assert.ok(ids.includes(GROUP), '群 ID 必须在列表里（没聊过的群也要能加白名单）');
-    assert.equal(res.json.items.find((t) => t.id === PEER)?.kind, 'private');
-    assert.equal(res.json.items.find((t) => t.id === GROUP)?.kind, 'group');
-    assert.equal(res.json.items.find((t) => t.id === PEER)?.name, '大表哥');
-    // 群的名称字段是 displayName（不是 name）：漏了它，面板只会显示一串 ID。
-    assert.equal(res.json.items.find((t) => t.id === GROUP)?.name, '家人群');
-  } finally {
-    try { await dispose?.(); } catch { /* ok */ }
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test('/threads 在没连上守护进程时给出提示而不是空列表', async () => {
-  const { dir, configPath } = await tempConfig({ withFile: true });
-  const { call, dispose } = await openRoutes({ configPath, runtime: null });
-  try {
-    const res = await call('/dsh-wechat/api/threads', { method: 'GET', body: undefined });
-    assert.equal(res.status, 200);
-    assert.equal(res.json.ok, false);
-    assert.match(res.json.error, /还没连上/);
-  } finally {
-    try { await dispose?.(); } catch { /* ok */ }
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test('/contacts 搜通讯录：昵称或微信号都能命中，且排除自己', async () => {
-  const { dir, configPath } = await tempConfig({ withFile: true });
-  const { runtime } = await fakeRuntime(configPath);
-  const { call, dispose } = await openRoutes({ configPath, runtime });
-  try {
-    const byNick = await call('/dsh-wechat/api/contacts', { method: 'GET', body: undefined, url: '/dsh-wechat/api/contacts?q=' + encodeURIComponent('大表哥') });
-    assert.equal(byNick.status, 200);
-    assert.equal(byNick.json.ok, true);
-    assert.deepEqual(byNick.json.items.map((c) => c.id), [PEER], '中文昵称要能搜到，返回的是会话 ID');
-    assert.equal(byNick.json.items[0].kind, 'private');
-
-    const byAlias = await call('/dsh-wechat/api/contacts', { method: 'GET', body: undefined, url: '/dsh-wechat/api/contacts?q=' + ALIAS });
-    assert.deepEqual(byAlias.json.items.map((c) => c.id), [PEER], '按现在的微信号也能搜到');
-
-    const broad = await call('/dsh-wechat/api/contacts', { method: 'GET', body: undefined, url: '/dsh-wechat/api/contacts' });
-    assert.deepEqual(broad.json.items.map((c) => c.id).filter((id) => id === 'wxid_self'), [],
-      '没有搜索词时返回空，也不要把自己列进白名单候选');
-  } finally {
-    try { await dispose?.(); } catch { /* ok */ }
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test('/contacts 没有搜索词返回空，非法来源拒绝', async () => {
-  const { dir, configPath } = await tempConfig({ withFile: true });
-  const { runtime } = await fakeRuntime(configPath);
-  const { call, dispose } = await openRoutes({ configPath, runtime });
-  try {
-    const empty = await call('/dsh-wechat/api/contacts', { method: 'GET', body: undefined, url: '/dsh-wechat/api/contacts?q=' });
-    assert.equal(empty.json.ok, true);
-    assert.deepEqual(empty.json.items, []);
-
-    const outsider = await call('/dsh-wechat/api/contacts', {
-      method: 'GET', body: undefined, url: '/dsh-wechat/api/contacts?q=x',
-      remoteAddress: '10.1.2.3', host: '10.1.2.3:56753',
-    });
-    assert.equal(outsider.status, 403);
-  } finally {
-    try { await dispose?.(); } catch { /* ok */ }
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
 test('/life/targets 接受微信会话 ID（QQ 数字校验已移除）', async () => {
   const { dir, configPath } = await tempConfig({ withFile: true });
   const { runtime } = await fakeRuntime(configPath);
@@ -270,4 +191,61 @@ test('白名单填微信号可以命中；只做精确比对时匹配不上（�
   cfg.access.groupMode = 'allowlist';
   cfg.access.groupIds = [GROUP];
   assert.equal(allowConversation(cfg, 'group', GROUP, PEER), true);
+});
+
+test('/groups 返回账号加入的群（含名称），支持按群名过滤', async () => {
+  const { dir, configPath } = await tempConfig({ withFile: true });
+  const { runtime } = await fakeRuntime(configPath);
+  const { call, dispose } = await openRoutes({ configPath, runtime });
+  try {
+    const all = await call('/dsh-wechat/api/groups', { method: 'GET', body: undefined, url: '/dsh-wechat/api/groups' });
+    assert.equal(all.status, 200);
+    assert.equal(all.json.ok, true);
+    assert.deepEqual(all.json.items.map((g) => g.id).sort(), ['99887766@chatroom', GROUP].sort());
+    assert.equal(all.json.items.find((g) => g.id === GROUP)?.name, '家人群');
+    // 只收群，不要把私聊会话混进来
+    assert.equal(all.json.items.some((g) => g.id === PEER), false);
+
+    const filtered = await call('/dsh-wechat/api/groups', {
+      method: 'GET', body: undefined, url: '/dsh-wechat/api/groups?q=' + encodeURIComponent('项目'),
+    });
+    assert.deepEqual(filtered.json.items.map((g) => g.id), ['99887766@chatroom'], '中文群名要能搜到');
+
+    const byId = await call('/dsh-wechat/api/groups', {
+      method: 'GET', body: undefined, url: '/dsh-wechat/api/groups?q=' + encodeURIComponent('246386250'),
+    });
+    assert.deepEqual(byId.json.items.map((g) => g.id), [GROUP], '群号片段也要能搜');
+  } finally {
+    try { await dispose?.(); } catch { /* ok */ }
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('/groups 未连上守护进程时给提示，非回环来源拒绝', async () => {
+  // 两段用各自的临时目录：前一段 finally 里会把目录删掉。
+  const offlineTemp = await tempConfig({ withFile: true });
+  const offline = await openRoutes({ configPath: offlineTemp.configPath, runtime: null });
+  try {
+    const res = await offline.call('/dsh-wechat/api/groups', { method: 'GET', body: undefined, url: '/dsh-wechat/api/groups' });
+    assert.equal(res.status, 200);
+    assert.equal(res.json.ok, false);
+    assert.match(res.json.error, /还没连上/);
+  } finally {
+    try { await offline.dispose?.(); } catch { /* ok */ }
+    await rm(offlineTemp.dir, { recursive: true, force: true });
+  }
+
+  const onlineTemp = await tempConfig({ withFile: true });
+  const { runtime } = await fakeRuntime(onlineTemp.configPath);
+  const online = await openRoutes({ configPath: onlineTemp.configPath, runtime });
+  try {
+    const outsider = await online.call('/dsh-wechat/api/groups', {
+      method: 'GET', body: undefined, url: '/dsh-wechat/api/groups',
+      remoteAddress: '10.9.9.9', host: '10.9.9.9:56753',
+    });
+    assert.equal(outsider.status, 403);
+  } finally {
+    try { await online.dispose?.(); } catch { /* ok */ }
+    await rm(onlineTemp.dir, { recursive: true, force: true });
+  }
 });
