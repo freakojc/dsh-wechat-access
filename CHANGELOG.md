@@ -2,6 +2,18 @@
 
 ### 修复
 
+- **入站消息一条也收不到（`dispatched: 0`、归档目录为空）**：事件流只给
+  `messageId`，正文必须回查；而 `WechatClient.message()` 用的是
+  `/accounts/{a}/threads/{t}/messages/{id}` —— 这个路径对每条消息都返回 404。
+  `#dispatch` 里回查失败只记一条日志就 `return`（游标照常前进），于是面板显示
+  「在线」、`received` 一直涨、`dispatched` 恒为 0，**白名单写对也没用**，
+  因为消息根本到不了 `accept()`。
+  实测正确路径是账号级 `/accounts/{a}/messages/{id}`（同目录的 media / recall
+  也都是账号级），用它回查能拿到 `body: "你好"`。现在：
+  - `message()` 改走账号级路径；签名保留 threadId，404 时回退 thread 级兼容老版；
+  - 事件统计新增 `refetchFailed`，回查失败不再完全隐形；
+  - `tests/wechat-client.test.mjs` 锁死路径形状、base64 转义与回退行为。
+
 - **点「保存」报 `Cannot read properties of undefined (reading 'intervalMs')`**：
   `normalizeConfig` 早就不产出 `poll` 段了（「不再需要轮询兜底」时一起删的），
   而 `/config` 保存仍然直接读 `normalized.poll.intervalMs`。于是每次保存都在
