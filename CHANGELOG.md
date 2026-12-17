@@ -1,3 +1,21 @@
+## Unreleased
+
+### 修复
+
+- **首次配置填了 token 仍然报「请配置 agent-wechat 的 API token」**：面板把
+  `baseUrl` 和 `token` POST 给 `/dsh-wechat/api/bootstrap`，但服务端只取了
+  `ownerIds` / `selfId`，模板里的 token 永远是空串，`normalizeConfig` 必然报
+  这句错。也就是说**无论贴哪个合法 token 都过不去**，新装的用户第一步就卡死。
+  现在 `bootstrapConfig` 接受 `token` / `baseUrl` 入参，`/bootstrap` 把用户填的值
+  带进去并落盘；缺 token 时给明确提示，`host:port` 形式的地址自动补 `/v1`。
+  回归测试见 `tests/bootstrap.test.mjs`（跑真实路由处理函数，含 403 / 400 分支）。
+
+- **连上之后面板仍停在「📱 还没连上微信」**：`/bootstrap` 会往配置里写
+  `loginPending: true`，而全仓库没有任何地方清除它（runtime 不回写配置文件）。
+  `publicState` 又直接读盘上这个标记，于是 token 修好之后用户看到的还是同一句
+  「没连上」。现在这一状态改为按运行中的 runtime 现算
+  （`runtime && !runtime.connected && !runtime.bootError`），并且不再往盘里写标记。
+
 ## 0.0.4
 
 ### 修复（同步自 dsh-qq-access 1.6.1 ~ 1.6.4）
