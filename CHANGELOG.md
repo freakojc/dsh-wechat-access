@@ -2,6 +2,31 @@
 
 ### 修复
 
+- **点「保存」报 `Cannot read properties of undefined (reading 'intervalMs')`**：
+  `normalizeConfig` 早就不产出 `poll` 段了（「不再需要轮询兜底」时一起删的），
+  而 `/config` 保存仍然直接读 `normalized.poll.intervalMs`。于是每次保存都在
+  那一行抛 TypeError → 接口 500：配置文件其实已经写盘，但面板显示失败，
+  而且**后面的热更新全部中断**（life / emotion / memory / memes / search /
+  weather / rate / route 都没生效，`applyHotConfig` 也没跑）。
+  现在恢复 `poll` 段（enabled / intervalMs / count），保存处再留一层兜底。
+
+- **面板的轮询设置是死的**：`pollSeconds` / `pollEnabled` 两个输入框存在，
+  但保存时从来没提交过 `poll`。现在一起提交，秒数夹在 15–3600。
+
+- **白名单填微信号完全不生效，而且看不出原因**：`access` 比对的是消息里的
+  `senderId`（微信 username / wxid），而面板写着「微信号，逗号分隔」。
+  用户照做填了 alias，消息在**归档之前**就被丢掉 —— 表现是「显示在线、
+  一条都不回、归档目录是空的」。现在：
+  - 新增 `/dsh-wechat/api/threads`，把守护进程里的真实会话（私聊 + 群，含名称）给面板；
+  - 「回复范围」卡片改为点选添加／移除，标签与占位符改成会话 ID；
+  - 管理员号、README 同样纠正措辞。
+
+- **QQ 时代残留的 `/^\d{5,12}$/` 把微信 ID 全判为非法**：
+  `life.proactiveTargets`（config 与 `/life/targets` 两处）和
+  `WechatRuntime.memoryPersonId` 都还在用数字校验。后果是主动消息勾选保存后
+  被静默清空，以及**长期记忆对微信用户完全失效**（personId 永远为空）。
+  统一改用 `util.peerId` 的形状校验。
+
 - **首次配置填了 token 仍然报「请配置 agent-wechat 的 API token」**：面板把
   `baseUrl` 和 `token` POST 给 `/dsh-wechat/api/bootstrap`，但服务端只取了
   `ownerIds` / `selfId`，模板里的 token 永远是空串，`normalizeConfig` 必然报
