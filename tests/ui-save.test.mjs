@@ -198,15 +198,18 @@ test('/life/targets 接受微信会话 ID（QQ 数字校验已移除）', async 
   }
 });
 
-test('白名单必须填会话 ID：微信号 alias 匹配不上，username 才生效', async () => {
+test('白名单填微信号可以命中；只做精确比对时匹配不上（这正是需要别名解析的原因）', async () => {
   const { allowConversation, bootstrapConfig, normalizeConfig } = await import('../lib/config.mjs');
   const cfg = normalizeConfig(bootstrapConfig({ token: TOKEN }), 'C:\\t\\c.json');
   cfg.access.privateMode = 'allowlist';
 
-  // 事故现场：用户填的是对方的微信号。
+  // 事故现场：用户填的是对方现在的微信号，而消息里带的是旧 username。
   cfg.access.privateIds = [ALIAS];
   assert.equal(allowConversation(cfg, 'private', PEER, PEER), false,
-    '微信号进白名单不会生效 —— 这正是「显示在线却一条不回」的原因');
+    '不做通讯录解析时，微信号和白名单只是两个不相等的字符串');
+  // 解析出 [username, 微信号, 备注, 昵称] 之后，填微信号也能命中。
+  assert.equal(allowConversation(cfg, 'private', PEER, PEER, [PEER, ALIAS]), true,
+    '别名解析之后，白名单里填微信号必须生效');
 
   cfg.access.privateIds = [PEER];
   assert.equal(allowConversation(cfg, 'private', PEER, PEER), true);
