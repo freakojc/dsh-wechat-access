@@ -2,6 +2,23 @@
 
 ### 修复
 
+- **agent 创建在 setup 阶段抛 `this.access.bind is not a function`（真正的回复失败点）**
+  —— 这条才是「能收到消息、也能主动发、但从不自动回复」的直接原因：
+  `reply()` 的 setup 回调里调用 `this.access.bind(agent, {kind, peerId})`，
+  而 AccessControl **根本没有这个方法**。每条消息都在这里 TypeError，
+  模型一次都没被调用；日志里是
+  `微信自动回复失败 (TypeError) this.access.bind is not a function`。
+  修复：
+  - 实现 `bind`：把 agent 的会话来源（kind / peerId / senderId / isManager）
+    记到宿主 agent 上，工具权限判定全靠它；宿主对象被冻结时用 WeakMap 兜底；
+  - `isManager` 按 ownerIds 判定，ownerIds 填微信号也认（走别名缓存）；
+  - 顺带修掉同类问题：`originOf` 只有 static，而 tools.mjs 用实例调用
+    `runtime.access.originOf(...)`（wx_emotion_status / wx_memory_recall /
+    wx_memory_save 三个工具直接 TypeError）；实例方法已补；
+  - `setup` 里 `registeredToolNames` 的回退写成了 `pluginToolNames` —— 那是
+    **函数**，下一行 `registered.includes(...)` 必然 TypeError；回退改为空数组。
+  新增 `tests/access-bind.test.mjs`（含跑真实 setup 全流程的集成测试）。
+
 - **消息归档了、也排队了，但 reply() 里被静默跳过（`skippedReplies: 1`）**：
   别名解析只接进了 `accept()`，而 `reply()` 在回话前又用**不带别名**的方式复查
   一次权限（`allowConversation(kind, peerId, senderId)`）。白名单填微信号时
