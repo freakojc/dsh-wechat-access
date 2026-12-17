@@ -2,6 +2,18 @@
 
 ### 修复
 
+- **重启后插件「连不上微信」，其实微信和守护进程都正常**：真正的失败是数据目录锁
+  —— 旧进程还没退干净（心跳仍在 90 秒新鲜窗口内），新实例 `acquireLock` 拿到
+  `LOCK_HELD`，`apply()` 直接抛错：已注册的工具被注销，面板只剩一句笼统的
+  「插件连不到 agent-wechat 守护进程」。实测守护进程 `/health` 200、
+  `verifyIdentity` 为 `online: true`，与该提示完全不符。现在：
+  - 启动时对 `LOCK_HELD` 重试（最多 ~12 秒，间隔递增），覆盖重启重叠；
+  - 确实被占用时把原因写进 `bootError` / `bootErrorCode = LOCK_HELD` /
+    `lockOwner`，面板显示「启动失败（LOCK_HELD）：数据目录被另一个 DSH 实例
+    占用…锁占用进程 N」，而不是让用户去怀疑微信掉线；
+  - `tests/startup-lock.test.mjs`：活进程占锁 → 重试后报 LOCK_HELD 且带 pid；
+    死进程留下的「新鲜」锁 → 直接接管。
+
 - **agent 创建在 setup 阶段抛 `this.access.bind is not a function`（真正的回复失败点）**
   —— 这条才是「能收到消息、也能主动发、但从不自动回复」的直接原因：
   `reply()` 的 setup 回调里调用 `this.access.bind(agent, {kind, peerId})`，
